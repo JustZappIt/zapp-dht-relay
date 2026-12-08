@@ -4,7 +4,7 @@ import test from 'brittle'
 import http from 'http'
 import { WebSocketServer, WebSocket } from 'ws'
 
-import { Gate, CLOSE_TRY_AGAIN } from '../lib/gate.js'
+import { Gate, parseOverrides, CLOSE_TRY_AGAIN } from '../lib/gate.js'
 
 const req = (remoteAddress, xff) => ({
   socket: { remoteAddress },
@@ -118,4 +118,44 @@ test('over a WebSocket: refused with a close code, slot freed on close', async (
 
   wss.close()
   server.close()
+})
+
+test('cap overrides: Nym exits get their own cap, counted per address', (t) => {
+  const overrides = parseOverrides([
+    '# Nym IPR exits, built from the published exit list',
+    '203.0.113.5',
+    '198.51.100.0/24 16   # a block with its own cap',
+    '198.51.100.7 3',
+    '2001:db8:5::/48'
+  ].join('\n'))
+  const gate = new Gate({ maxClients: 1000, maxClientsPerIp: 2, overrides })
+
+  let n = 0
+  while (gate.admit(req('203.0.113.5')).release) n++
+  t.is(n, 256, 'a listed exit gets the default override cap of 256')
+  t.is(gate.capFor('203.0.113.6'), 2, 'its neighbour does not')
+  t.is(gate.capFor('198.51.100.40'), 16, 'CIDR entry')
+  t.is(gate.capFor('198.51.100.7'), 3, 'the most specific entry wins')
+  t.is(gate.capFor('2001:db8:5:ffff::1'), 256, 'IPv6 CIDR entry')
+
+  // Counted per address, not per CIDR: two addresses in the block each get 16.
+  for (let i = 0; i < 16; i++) gate.admit(req('198.51.100.40'))
+  t.ok(gate.admit(req('198.51.100.41')).release, 'another address in the block has its own count')
+})
+
+test('cap overrides: reload replaces the list; bad files are rejected by line number', (t) => {
+  const gate = new Gate({ maxClientsPerIp: 1, overrides: parseOverrides('203.0.113.5 2') })
+  t.ok(gate.admit(req('203.0.113.5')).release)
+  t.ok(gate.admit(req('203.0.113.5')).release)
+  gate.setOverrides(parseOverrides('203.0.113.5 3\n'))
+  t.ok(gate.admit(req('203.0.113.5')).release, 'the reloaded cap applies to new clients')
+  gate.setOverrides([])
+  t.is(gate.capFor('203.0.113.5'), 1, 'an empty list removes the override')
+
+  const thrown = (fn) => { try { fn() } catch (err) { return err.message } return null }
+  t.is(thrown(() => parseOverrides('203.0.113.5\nnot-an-ip\n')), 'ip-cap-overrides line 2 is not "<ip or cidr> [cap]"')
+  t.ok(thrown(() => parseOverrides('203.0.113.0/33')), 'prefix out of range')
+  t.ok(thrown(() => parseOverrides('203.0.113.5 0')), 'zero cap')
+  t.ok(thrown(() => parseOverrides('203.0.113.5 8 extra')), 'extra field')
+  t.alike(parseOverrides('\n# only comments\n'), [], 'empty list')
 })

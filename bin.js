@@ -10,18 +10,21 @@ const fs = require('fs')
 const DHT = require('hyperdht')
 const { WebSocketServer } = require('ws')
 const { relay } = require('./index.js')
-const { Gate } = require('./lib/gate.js')
+const { Gate, parseOverrides } = require('./lib/gate.js')
 const Stream = require('./ws.js')
 const goodbye = require('graceful-goodbye')
 
 const port = argv('port', Number, 49443)
 const host = argv('host', String)
-// Memory budget (README, "Memory sizing"): max-clients x (4 x max-queued-bytes +
-// max-frame-bytes) = 200 x (4 x 2 MiB + 1 MiB) = 1800 MiB, inside ~2 GB of a 4 GB host.
-// TODO(W0): retune max-clients and the byte caps from W0's traffic numbers.
-const maxClients = argv('max-clients', Number, 200)
+// Memory budget (README, "Memory sizing"), limits retuned from W0: max-clients x
+// (4 x max-queued-bytes + max-frame-bytes) = 120 x (4 x 4 MiB + 1 MiB) = 2040 MiB, about the
+// 2 GB given to client buffers on a 4 GB host.
+const maxClients = argv('max-clients', Number, 120)
 const maxClientsPerIp = argv('max-clients-per-ip', Number, 8)
 const trustedProxies = (argv('trusted-proxy', String) || '').split(',').map((s) => s.trim()).filter(Boolean)
+// Per-address cap overrides, e.g. Nym IPR exits (README, "Nym exits"). Reloaded on SIGHUP.
+const overridesFile = argv('ip-cap-overrides', String)
+const overrides = overridesFile ? parseOverrides(fs.readFileSync(overridesFile, 'utf8')) : []
 const maxPayload = argv('max-frame-bytes', Number, 1024 * 1024)
 const ssl = {
   cert: argv('cert', String),
@@ -53,7 +56,20 @@ const server = (isSecure ? https : http).createServer({ ...ssl })
 const wss = new WebSocketServer({ server, maxPayload })
 const connections = new Set()
 const counts = { opened: 0 }
-const gate = new Gate({ maxClients, maxClientsPerIp, trustedProxies })
+const gate = new Gate({ maxClients, maxClientsPerIp, trustedProxies, overrides })
+
+if (overridesFile) {
+  console.log('ip-cap-overrides: ' + gate.overrides + ' entries')
+  // The operator refreshes the file (README) and sends SIGHUP. A bad file keeps the old list.
+  process.on('SIGHUP', function () {
+    try {
+      gate.setOverrides(parseOverrides(fs.readFileSync(overridesFile, 'utf8')))
+      console.log('ip-cap-overrides: reloaded, ' + gate.overrides + ' entries')
+    } catch (err) {
+      console.error('ip-cap-overrides: reload failed, keeping the previous list: ' + err.message)
+    }
+  })
+}
 
 wss.on('connection', function (socket, req) {
   // ws emits 'error' for a bad frame; with no listener that throws and ends the process.
