@@ -1,4 +1,33 @@
-# Hyperswarm Relay
+# Hyperswarm Relay (Zapp fork)
+
+This is Zapp's fork of [`@hyperswarm/dht-relay`](https://github.com/holepunchto/hyperswarm-dht-relay) 0.4.3, which lets browsers use the Hyperswarm DHT over a WebSocket. Upstream's ISC licence and notices are kept (see `LICENSE`). Upstream calls itself experimental; this fork exists so Zapp's web app can run on it, and is tested for that.
+
+## What the fork changes
+
+- **The stall (R1).** Relayed connections that finished the Noise handshake and then carried no data had two causes:
+  1. HyperDHT 6.33 itself, when the relay's node is firewalled. A freshly started firewalled server can abort its holepunch (NAT analysis "unstable") after the client has already won the LAN shortcut, which destroys the raw stream the client is writing into. Fixed upstream in hyperdht 6.35.1 (`lanPending`); this fork pins **hyperdht 6.36.0**. Run the relay on a host with a public address anyway: then no relayed connection needs a holepunch.
+  2. This library dropped close and error signals on relayed streams. An error on an incoming stream crashed the relay (`destroy` sent without `paired`: "uint must be positive"), and a close without an error was never sent at all, so browsers kept dead connections. Both directions now always reach the other side.
+- **Announce signing** works with current hyperdht (`sign(target, token, id, ann, keyPair)`), and the relay **verifies** every signature a client returns against the announced key.
+- **Non-custodial only.** The client never sends its secret key; `custodial: true` throws, and the relay disconnects any client that offers a secret key.
+- **Error isolation.** Every relay-side handler runs under a guard: a bad message or a library error closes that one client, never the relay. A key that already listens (`KEYPAIR_ALREADY_USED`) makes only the second `listen()` fail, with `RELAY_LISTEN_REFUSED`. Replies hyperdht sends without a token no longer crash the relay.
+- **Limits per client** (`relay(dht, stream, opts)`, defaults in `lib/limits.js`): streams 64, listeners 8, concurrent queries 32, 4 MiB/s each way with a 16 MiB burst, 32 MiB held back before disconnect, 15 s for Noise and signature round trips. `bin.js` adds a client cap and logs aggregate counts only, never IP addresses.
+- **Leaks**: handshakes and signature requests are forgotten when they end or time out.
+
+Known limit, not fixed here: when two of HyperDHT's parallel connect attempts start within one browser round trip, the second goes out without a Noise message and fails locally (HyperDHT assumes the handshake is synchronous). The first attempt is unaffected; the connection only fails if that first route fails too.
+
+## Tests
+
+- `npm test`: lint and unit tests, including `test/zapp-fork.mjs` for the changes above.
+- `node test/e2e/build.js && node test/e2e/run.js --runs 50`: real browsers (Playwright Chromium, Firefox, WebKit) against a native Node peer through a local relay and HyperDHT testnet. Scenarios are listed at the top of `test/e2e/run.js`. `E2E_RELAY_FIREWALLED=1` gives the relay a firewalled node, as in the spike; `E2E_DEBUG=1` adds HyperDHT connect and holepunch diagnostics to the trace that failing runs write to `test/e2e/out`.
+- CI (`.github/workflows/e2e.yml`) runs 50 runs per engine; every run must be clean.
+
+## Deployment
+
+Run `bin.js` behind TLS (`--cert`, `--key`, or a TLS proxy) on a host with a public IPv4 address and its UDP port open, so the HyperDHT node is not firewalled; `bin.js` warns after 30 s if it is.
+
+---
+
+## Upstream README
 
 > :test_tube: This project is still experimental. **Do not use it in production**.
 

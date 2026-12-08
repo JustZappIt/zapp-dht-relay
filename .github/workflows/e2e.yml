@@ -1,0 +1,49 @@
+name: Browser e2e (50 runs per engine)
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Runs per engine
+        default: '50'
+permissions:
+  contents: read
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.engine }}
+      - run: node test/e2e/build.js
+      # Acceptance: every run clean (all scenarios pass, no relay errors escaped).
+      - name: Relay on a public node (production setup)
+        run: node test/e2e/run.js --engines ${{ matrix.engine }} --runs ${{ inputs.runs || '50' }}
+      # Regression check for the R1 stall: a firewalled relay node must still reach a
+      # freshly started firewalled peer (fixed by hyperdht >= 6.35.1, pinned to 6.36.0).
+      - name: Relay on a firewalled node (the spike's setup)
+        env:
+          E2E_RELAY_FIREWALLED: '1'
+        run: node test/e2e/run.js --engines ${{ matrix.engine }} --runs 10 --scenarios swarm-nb,dial-bn,dial-nb --out test/e2e/out-firewalled
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failures-${{ matrix.engine }}
+          path: |
+            test/e2e/out
+            test/e2e/out-firewalled
+          if-no-files-found: ignore

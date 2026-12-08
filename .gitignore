@@ -1,4 +1,6 @@
 node_modules/
 coverage/
 scratch/
-package-lock.json
+test/e2e/dist/
+test/e2e/out/
+test/e2e/out-*/
