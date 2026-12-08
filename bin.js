@@ -10,13 +10,19 @@ const fs = require('fs')
 const DHT = require('hyperdht')
 const { WebSocketServer } = require('ws')
 const { relay } = require('./index.js')
+const { Gate } = require('./lib/gate.js')
 const Stream = require('./ws.js')
 const goodbye = require('graceful-goodbye')
 
 const port = argv('port', Number, 49443)
 const host = argv('host', String)
-const maxClients = argv('max-clients', Number, 1000)
-const maxPayload = argv('max-frame-bytes', Number, 16 * 1024 * 1024)
+// Memory budget (README, "Memory sizing"): max-clients x (4 x max-queued-bytes +
+// max-frame-bytes) = 200 x (4 x 2 MiB + 1 MiB) = 1800 MiB, inside ~2 GB of a 4 GB host.
+// TODO(W0): retune max-clients and the byte caps from W0's traffic numbers.
+const maxClients = argv('max-clients', Number, 200)
+const maxClientsPerIp = argv('max-clients-per-ip', Number, 8)
+const trustedProxies = (argv('trusted-proxy', String) || '').split(',').map((s) => s.trim()).filter(Boolean)
+const maxPayload = argv('max-frame-bytes', Number, 1024 * 1024)
 const ssl = {
   cert: argv('cert', String),
   key: argv('key', String)
@@ -46,16 +52,18 @@ const isSecure = ssl.cert && ssl.key
 const server = (isSecure ? https : http).createServer({ ...ssl })
 const wss = new WebSocketServer({ server, maxPayload })
 const connections = new Set()
-const counts = { opened: 0, refused: 0 }
+const counts = { opened: 0 }
+const gate = new Gate({ maxClients, maxClientsPerIp, trustedProxies })
 
-wss.on('connection', function (socket) {
+wss.on('connection', function (socket, req) {
   // ws emits 'error' for a bad frame; with no listener that throws and ends the process.
   // The refused path below had none.
   socket.on('error', noop)
 
-  if (connections.size >= maxClients) {
-    counts.refused++
-    socket.close(1013, 'Relay full')
+  // Caps clients overall and per address. The address stays inside the gate, as a count.
+  const admitted = gate.admit(req)
+  if (!admitted.release) {
+    socket.close(admitted.code, admitted.reason)
     return
   }
 
@@ -64,6 +72,7 @@ wss.on('connection', function (socket) {
 
   socket.on('close', function () {
     connections.delete(socket)
+    admitted.release()
   })
 
   const stream = new Stream(false, socket)
@@ -73,7 +82,7 @@ wss.on('connection', function (socket) {
 
 // Aggregate metrics only.
 setInterval(function () {
-  console.log('clients=' + connections.size + ' opened=' + counts.opened + ' refused=' + counts.refused + ' firewalled=' + node.firewalled)
+  console.log('clients=' + connections.size + ' addresses=' + gate.addresses + ' opened=' + counts.opened + ' refused=' + gate.refused + ' firewalled=' + node.firewalled)
 }, 60000).unref()
 
 node.ready().then(function () {
