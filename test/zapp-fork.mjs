@@ -213,3 +213,101 @@ test('a client far over its byte rate is disconnected', (t) => withDHT((a) => wi
   t.ok(node.closed, 'relay closed the flooding client')
   await server.close()
 })))
+
+// Review fixes (R1 audit).
+
+test('a malformed frame closes that client only, even before its handshake', (t) => withDHT((a) => withRelay(a, {}, async (client) => {
+  const before = escaped.length
+  const b = await client()
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise((resolve) => server.once('listening', resolve))
+  const relayed = new Promise((resolve) => server.on('connection', (socket) => resolve(relay(a, new Stream(false, socket)))))
+  const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}`)
+  socket.on('error', () => {})
+  await new Promise((resolve) => socket.once('open', resolve))
+  // A varint above 2^53: compact-encoding 3 throws RangeError, which safety-catch rethrew.
+  socket.send(Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]))
+  t.is(await relayed, null, 'client refused')
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  t.is(escaped.length, before, 'nothing escaped on the relay')
+  await b.lookup(Buffer.alloc(32, 'still-up')).finished()
+  t.pass('other clients still work')
+  server.close()
+})))
+
+test('a Noise reply with no call in flight is ignored', (t) => withDHT((a) => withRelay(a, {}, async () => {
+  const before = escaped.length
+  const target = a.createServer()
+  await target.listen()
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise((resolve) => server.once('listening', resolve))
+  server.on('connection', (socket) => relay(a, new Stream(false, socket)))
+  const protocol = new Protocol(new Stream(true, new WebSocket(`ws://127.0.0.1:${server.address().port}`)))
+  protocol._stream.on('error', () => {})
+  const kp = HyperDHT.keyPair()
+  const replied = new Promise((resolve) => protocol.on('noiseSend', (m) => {
+    protocol.noiseReply.send({ id: m.id, payload: Buffer.alloc(48, 1), isInitiator: true })
+    protocol.noiseReply.send({ id: m.id, payload: Buffer.alloc(48, 1), isInitiator: true })
+    resolve()
+  }))
+  protocol.handshake.send({ custodial: false, publicKey: kp.publicKey, secretKey: null })
+  protocol.connect.send({ custodial: false, alias: 1, publicKey: kp.publicKey, secretKey: null, remotePublicKey: target.publicKey })
+  await replied
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  t.is(escaped.length, before, 'nothing escaped on the relay')
+  protocol._stream.destroy()
+  server.close()
+  await target.close()
+})))
+
+test('a client cannot listen on a key it does not hold', (t) => withDHT((a) => withRelay(a, {}, async (client) => {
+  const owner = HyperDHT.keyPair()
+  const attacker = await client()
+  const squat = attacker.createServer()
+  await t.exception(squat.listen({ publicKey: owner.publicKey, secretKey: HyperDHT.keyPair().secretKey }), /RELAY_LISTEN_REFUSED/, 'listen without the secret key refused')
+
+  const b = await client({ keyPair: owner })
+  const real = b.createServer()
+  await real.listen(owner)
+  t.pass('the owner can still listen')
+  await real.close()
+})))
+
+test('a client that stops reading is bounded, not buffered forever', (t) => withDHT((a) => withRelay(a, { maxQueuedBytes: 1024 * 1024, burstBytes: 256 * 1024, bytesPerSecond: 1024 * 1024 }, async (client, nodes) => {
+  const b = await client()
+  const server = a.createServer()
+  const chunk = Buffer.alloc(64 * 1024)
+  server.on('connection', (c) => {
+    c.on('error', () => {})
+    const pump = () => { while (!c.destroying && c.write(chunk)); }
+    c.on('drain', pump)
+    pump()
+  })
+  await server.listen()
+
+  const socket = b.connect(server.publicKey)
+  const failed = new Promise((resolve) => socket.once('error', resolve))
+  await new Promise((resolve) => socket.once('open', resolve))
+  b._protocol._stream._socket._socket.pause() // stop reading from the relay
+  const node = await nodes[0]
+
+  let peak = 0
+  for (let i = 0; i < 300; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    peak = Math.max(peak, node._backlog(), node._unread())
+  }
+  t.ok(peak < 4 * 1024 * 1024, 'relay held at most ' + (peak / 1048576).toFixed(1) + ' MiB for it')
+  b._protocol._stream._socket._socket.resume()
+  const err = await failed
+  t.ok(/RELAY_LIMIT/.test(err.message), 'the flooding stream was closed: ' + err.message)
+  await server.close()
+})))
+
+test('per-client request rate', (t) => withDHT((a) => withRelay(a, { opsPerSecond: 1, opsBurst: 2 }, async (client) => {
+  const b = await client()
+  const results = await Promise.all([0, 1, 2, 3].map((i) => b.lookup(Buffer.alloc(32, i)).finished().then(() => 'ok', (e) => e.message)))
+  t.ok(results.length === 4, 'lookups settle: ' + results.join(', '))
+  const s = b.connect(HyperDHT.keyPair().publicKey)
+  const err = await new Promise((resolve) => s.once('error', resolve))
+  t.ok(/RELAY_LIMIT: too many requests/.test(err.message), 'connect over the rate refused: ' + err.message)
+})))

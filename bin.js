@@ -27,7 +27,9 @@ for (const [flag, key] of [
   ['max-servers', 'maxServers'],
   ['max-queries', 'maxQueries'],
   ['bytes-per-second', 'bytesPerSecond'],
-  ['burst-bytes', 'burstBytes']
+  ['burst-bytes', 'burstBytes'],
+  ['max-queued-bytes', 'maxQueuedBytes'],
+  ['ops-per-second', 'opsPerSecond']
 ]) {
   const v = argv(flag, Number)
   if (v !== null) limits[key] = v
@@ -47,6 +49,10 @@ const connections = new Set()
 const counts = { opened: 0, refused: 0 }
 
 wss.on('connection', function (socket) {
+  // ws emits 'error' for a bad frame; with no listener that throws and ends the process.
+  // The refused path below had none.
+  socket.on('error', noop)
+
   if (connections.size >= maxClients) {
     counts.refused++
     socket.close(1013, 'Relay full')

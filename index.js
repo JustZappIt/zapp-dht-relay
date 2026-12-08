@@ -14,6 +14,7 @@ module.exports.relay = function relay (dht, stream, opts = {}) {
   const limits = new Limits(opts)
   const protocol = new Protocol(stream)
 
+  contain(protocol._mux)
   protocol._stream.on('error', noop)
 
   return new Promise((resolve) => {
@@ -46,7 +47,22 @@ module.exports.relay = function relay (dht, stream, opts = {}) {
     protocol
       .once('handshake', onHandshake)
       .heartbeat()
+      .alive() // a client that stops answering pings is dropped after 45 s
   })
+}
+
+// protomux passes decode and handler errors to safety-catch, which rethrows TypeError and
+// RangeError (compact-encoding 3 throws RangeError for an oversized varint) on a microtask,
+// so one malformed frame from any client, even before its handshake, ended the relay
+// process. Here they close that client's stream only.
+function contain (mux) {
+  mux._safeDestroy = function (err) {
+    this._destroying = true
+    this.stream.destroy(err)
+  }
+  mux._safeDestroyBound = mux._safeDestroy.bind(mux)
+  mux._warn = noop
+  mux._warnBound = noop
 }
 
 function noop () {}
