@@ -47,7 +47,7 @@ module.exports.relay = function relay (dht, stream, opts = {}) {
     protocol
       .once('handshake', onHandshake)
       .heartbeat()
-      .alive() // a client that stops answering pings is dropped after 45 s
+      .alive() // a client the relay hears nothing from for 45 s is dropped (lib/protocol.js)
   })
 }
 
