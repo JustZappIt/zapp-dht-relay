@@ -304,7 +304,10 @@ test('a client that stops reading is bounded, not buffered forever', (t) => with
   await server.close()
 })))
 
-test('a client that stops reading cannot grow its backlog with pings', { timeout: 60000 }, async (t) => {
+test('a client that stops reading cannot grow its backlog with pings', async (t) => {
+  // Each ping gets a pong outside the relayed-data path. Flooding until ws itself queues is
+  // timing-dependent (loopback kernel buffers absorb several MiB first), so the test sets the
+  // relay's queued amount and checks that the next client frame closes the client.
   const cap = 256 * 1024
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   await new Promise((resolve) => server.once('listening', resolve))
@@ -319,19 +322,21 @@ test('a client that stops reading cannot grow its backlog with pings', { timeout
   await p.ready()
   p.handshake.send({ custodial: false, publicKey: Buffer.alloc(32, 1), secretKey: null })
   const [relaySocket, relayStream] = await relayed
-  const state = { gone: false }
-  relayStream.once('close', () => { state.gone = true })
-  socket._socket.pause() // stop reading; every ping still gets a pong queued
+  const queued = { bytes: 0 }
+  Object.defineProperty(relaySocket, 'bufferedAmount', { get: () => queued.bytes })
 
-  let peak = 0
-  const t0 = Date.now()
-  while (!state.gone && Date.now() - t0 < 20000) {
-    for (let i = 0; i < 2000 && socket.bufferedAmount < 1024 * 1024; i++) p.ping.send()
-    peak = Math.max(peak, relaySocket.bufferedAmount)
-    await new Promise((resolve) => setImmediate(resolve))
-  }
-  t.ok(state.gone, 'relay closed the client after ' + (Date.now() - t0) + ' ms')
-  t.ok(peak < 2 * cap, 'relay held at most ' + (peak / 1024).toFixed(0) + ' KiB for it (cap ' + cap / 1024 + ' KiB)')
+  for (let i = 0; i < 100; i++) p.ping.send()
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  t.is(relayStream.destroyed, false, 'pings are fine while the backlog is under the cap')
+
+  queued.bytes = cap + 1
+  const gone = new Promise((resolve) => {
+    relayStream.once('close', () => resolve(true))
+    setTimeout(resolve, 2000, false)
+  })
+  p.ping.send()
+  t.ok(await gone, 'the next frame past the cap closes the client')
+  relayStream.destroy()
   socket.terminate()
   server.close()
 })
