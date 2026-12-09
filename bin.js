@@ -11,6 +11,7 @@ const DHT = require('hyperdht')
 const { WebSocketServer } = require('ws')
 const { relay } = require('./index.js')
 const { Gate, parseOverrides } = require('./lib/gate.js')
+const { Limits } = require('./lib/limits.js')
 const Stream = require('./ws.js')
 const goodbye = require('graceful-goodbye')
 
@@ -30,7 +31,6 @@ const maxPayload = argv('max-frame-bytes', Number, 1024 * 1024)
 // upstream can pause for about a minute under load (W0 re-run 2), so Nym exits get longer;
 // everyone else keeps --silence-timeout (45 s) and frees a dead slot quickly.
 const listedSilenceTimeout = argv('listed-silence-timeout', Number, 120000)
-if (!(listedSilenceTimeout > 0)) throw new Error('--listed-silence-timeout must be a positive number of ms')
 const ssl = {
   cert: argv('cert', String),
   key: argv('key', String)
@@ -49,6 +49,11 @@ for (const [flag, key] of [
   const v = argv(flag, Number)
   if (v !== null) limits[key] = v
 }
+
+const listedLimits = { ...limits, silenceTimeout: listedSilenceTimeout }
+// relay() throws on a bad limit, and inside the 'connection' handler that ends the process at
+// the first client. Check them at startup instead.
+for (const o of [limits, listedLimits]) new Limits(o) // eslint-disable-line no-new
 
 if ((ssl.cert && !ssl.key) || (!ssl.cert && ssl.key)) throw new Error('Requires both --cert and --key')
 
@@ -99,7 +104,7 @@ wss.on('connection', function (socket, req) {
 
   const stream = new Stream(false, socket)
   stream.on('error', noop)
-  relay(node, stream, admitted.listed ? { ...limits, silenceTimeout: listedSilenceTimeout } : limits)
+  relay(node, stream, admitted.listed ? listedLimits : limits)
 })
 
 // Aggregate metrics only.

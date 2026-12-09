@@ -157,6 +157,7 @@ test('per-client stream limit', (t) => withDHT((a) => withRelay(a, { maxStreams:
 
 test('relay option validation', (t) => {
   t.exception(() => relay(null, new Stream(false, { addEventListener () {}, readyState: 1 }), { maxStreams: -1 }), /must be a positive number/)
+  t.exception(() => relay(null, new Stream(false, { addEventListener () {}, readyState: 1 }), { silenceTimeout: 2 ** 31 }), /must be at most/)
 })
 
 test('byte rate limit throttles in order, both ways, without losing data', (t) => withDHT((a) => withRelay(a, { bytesPerSecond: 256 * 1024, burstBytes: 64 * 1024 }, async (client) => {
