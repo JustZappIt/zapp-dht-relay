@@ -1,6 +1,6 @@
 const { Protocol } = require('./lib/protocol')
 const { Node } = require('./lib/node')
-const { NodeProxy } = require('./lib/node-proxy')
+const { NodeProxy, backlog } = require('./lib/node-proxy')
 const { Limits } = require('./lib/limits')
 
 module.exports = Node
@@ -16,6 +16,14 @@ module.exports.relay = function relay (dht, stream, opts = {}) {
 
   contain(protocol._mux)
   protocol._stream.on('error', noop)
+
+  // Pongs and query results are sent outside the relayed-data path, which is the only place
+  // the backlog was capped. A client that stops reading and keeps sending pings grew its
+  // WebSocket backlog without limit (about half the bytes it sent). These replies are driven
+  // by the client's frames, so the cap is checked on each frame it sends.
+  protocol._stream.on('data', () => {
+    if (backlog(protocol._stream) > limits.maxQueuedBytes) protocol._stream.destroy(new Error('RELAY_SLOW_CLIENT'))
+  })
 
   return new Promise((resolve) => {
     const timer = setTimeout(() => {

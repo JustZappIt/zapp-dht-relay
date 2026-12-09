@@ -303,6 +303,38 @@ test('a client that stops reading is bounded, not buffered forever', (t) => with
   await server.close()
 })))
 
+test('a client that stops reading cannot grow its backlog with pings', { timeout: 60000 }, async (t) => {
+  const cap = 256 * 1024
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise((resolve) => server.once('listening', resolve))
+  const relayed = new Promise((resolve) => server.on('connection', (socket) => {
+    const stream = new Stream(false, socket)
+    relay({}, stream, { maxQueuedBytes: cap })
+    resolve([socket, stream])
+  }))
+  const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}`)
+  const p = new Protocol(new Stream(true, socket))
+  p._stream.on('error', () => {})
+  await p.ready()
+  p.handshake.send({ custodial: false, publicKey: Buffer.alloc(32, 1), secretKey: null })
+  const [relaySocket, relayStream] = await relayed
+  const state = { gone: false }
+  relayStream.once('close', () => { state.gone = true })
+  socket._socket.pause() // stop reading; every ping still gets a pong queued
+
+  let peak = 0
+  const t0 = Date.now()
+  while (!state.gone && Date.now() - t0 < 20000) {
+    for (let i = 0; i < 2000 && socket.bufferedAmount < 1024 * 1024; i++) p.ping.send()
+    peak = Math.max(peak, relaySocket.bufferedAmount)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  t.ok(state.gone, 'relay closed the client after ' + (Date.now() - t0) + ' ms')
+  t.ok(peak < 2 * cap, 'relay held at most ' + (peak / 1024).toFixed(0) + ' KiB for it (cap ' + cap / 1024 + ' KiB)')
+  socket.terminate()
+  server.close()
+})
+
 test('per-client request rate', (t) => withDHT((a) => withRelay(a, { opsPerSecond: 1, opsBurst: 2 }, async (client) => {
   const b = await client()
   const results = await Promise.all([0, 1, 2, 3].map((i) => b.lookup(Buffer.alloc(32, i)).finished().then(() => 'ok', (e) => e.message)))
