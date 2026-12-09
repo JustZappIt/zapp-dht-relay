@@ -26,6 +26,11 @@ const trustedProxies = (argv('trusted-proxy', String) || '').split(',').map((s) 
 const overridesFile = argv('ip-cap-overrides', String)
 const overrides = overridesFile ? parseOverrides(fs.readFileSync(overridesFile, 'utf8')) : []
 const maxPayload = argv('max-frame-bytes', Number, 1024 * 1024)
+// Silence window (ms) for clients from an --ip-cap-overrides address. Over Nym the client's
+// upstream can pause for about a minute under load (W0 re-run 2), so Nym exits get longer;
+// everyone else keeps --silence-timeout (45 s) and frees a dead slot quickly.
+const listedSilenceTimeout = argv('listed-silence-timeout', Number, 120000)
+if (!(listedSilenceTimeout > 0)) throw new Error('--listed-silence-timeout must be a positive number of ms')
 const ssl = {
   cert: argv('cert', String),
   key: argv('key', String)
@@ -38,7 +43,8 @@ for (const [flag, key] of [
   ['bytes-per-second', 'bytesPerSecond'],
   ['burst-bytes', 'burstBytes'],
   ['max-queued-bytes', 'maxQueuedBytes'],
-  ['ops-per-second', 'opsPerSecond']
+  ['ops-per-second', 'opsPerSecond'],
+  ['silence-timeout', 'silenceTimeout'] // ms, default 45000
 ]) {
   const v = argv(flag, Number)
   if (v !== null) limits[key] = v
@@ -93,7 +99,7 @@ wss.on('connection', function (socket, req) {
 
   const stream = new Stream(false, socket)
   stream.on('error', noop)
-  relay(node, stream, limits)
+  relay(node, stream, admitted.listed ? { ...limits, silenceTimeout: listedSilenceTimeout } : limits)
 })
 
 // Aggregate metrics only.

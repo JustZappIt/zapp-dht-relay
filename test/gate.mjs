@@ -143,6 +143,15 @@ test('cap overrides: Nym exits get their own cap, counted per address', (t) => {
   t.ok(gate.admit(req('198.51.100.41')).release, 'another address in the block has its own count')
 })
 
+test('cap overrides: listed addresses are flagged for the longer silence window', (t) => {
+  const gate = new Gate({ maxClientsPerIp: 8, overrides: parseOverrides('203.0.113.5\n2001:db8:5::/48 64') })
+  t.is(gate.admit(req('203.0.113.5')).listed, true, 'a listed exit')
+  t.is(gate.admit(req('2001:db8:5:1::9')).listed, true, 'an address in a listed IPv6 block')
+  t.is(gate.admit(req('203.0.113.6')).listed, false, 'an ordinary client')
+  t.ok(gate.isListed('203.0.113.5') && !gate.isListed('198.51.100.1'))
+  t.is(new Gate().admit(req('203.0.113.5')).listed, false, 'no list, nobody listed')
+})
+
 test('cap overrides: reload replaces the list; bad files are rejected by line number', (t) => {
   const gate = new Gate({ maxClientsPerIp: 1, overrides: parseOverrides('203.0.113.5 2') })
   t.ok(gate.admit(req('203.0.113.5')).release)

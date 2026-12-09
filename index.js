@@ -12,7 +12,7 @@ module.exports = Node
 // (lib/limits.js).
 module.exports.relay = function relay (dht, stream, opts = {}) {
   const limits = new Limits(opts)
-  const protocol = new Protocol(stream)
+  const protocol = new Protocol(stream, { silenceTimeout: limits.silenceTimeout })
 
   contain(protocol._mux)
   protocol._stream.on('error', noop)
@@ -47,7 +47,7 @@ module.exports.relay = function relay (dht, stream, opts = {}) {
     protocol
       .once('handshake', onHandshake)
       .heartbeat()
-      .alive() // a client the relay hears nothing from for 45 s is dropped (lib/protocol.js)
+      .alive() // a client the relay hears nothing from for limits.silenceTimeout is dropped
   })
 }
 

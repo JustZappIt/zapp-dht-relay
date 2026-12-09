@@ -77,3 +77,20 @@ test('a client that goes silent is still dropped after 45 s', { timeout: 120000 
   t.ok(closed.relay !== null && closed.relay >= DROP_MS - 1000, 'relay dropped the silent client at ' + closed.relay + ' ms')
   t.ok(closed.client !== null && closed.client >= DROP_MS - 1000, 'client dropped the silent relay at ' + closed.client + ' ms')
 })))
+
+// bin.js gives clients from --ip-cap-overrides addresses (Nym exits) --listed-silence-timeout
+// (120 s) and everyone else --silence-timeout (45 s); both reach relay() as silenceTimeout.
+// Scaled down here: a 3 s and an 8 s window on the relay side.
+for (const windowMs of [3000, 8000]) {
+  test('the relay silence window is configurable: ' + windowMs + ' ms', { timeout: 60000 }, (t) => withDHT((a) => withSlowRelay(a, { silenceTimeout: windowMs }, 1024 * KiB, async (client, relays, link) => {
+    const b = await client()
+    const closed = await watchClose(b, relays)
+    link.freeze()
+
+    await sleep(windowMs - 1000)
+    t.is(closed.relay, null, 'relay still holds the client 1 s before its window')
+    await sleep(3000)
+    t.ok(closed.relay !== null && closed.relay >= windowMs - 1000, 'relay dropped the silent client at ' + closed.relay + ' ms')
+    t.is(closed.client, null, 'the client keeps its own 45 s window')
+  })))
+}
