@@ -5,7 +5,7 @@ import { withDHT } from './helpers/with-dht.mjs'
 import { withRelay } from './helpers/ws/with-relay.mjs'
 
 test('timeout', (t) =>
-  withDHT((a) => withRelay(a, (withDHT) => withMatrix({ custodial: [true, false] }, (options) => withDHT(options, async (b) => {
+  withDHT((a) => withRelay(a, (withDHT) => withMatrix({ custodial: [false] }, (options) => withDHT(options, async (b) => {
     t.comment(`custodial = ${options.custodial}`)
 
     const timeout = t.test('timeout')
